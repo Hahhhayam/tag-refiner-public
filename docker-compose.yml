@@ -1,0 +1,150 @@
+services:
+
+  # ── Infrastructure ───────────────────────────────────────────────────────────
+
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      SA_PASSWORD: ${SA_PASSWORD}
+      MSSQL_PID: Express
+    ports:
+      - "1433:1433"
+    volumes:
+      - sqlserver-data:/var/opt/mssql
+    healthcheck:
+      test: ["CMD", "/opt/mssql-tools18/bin/sqlcmd", "-S", "localhost",
+             "-U", "sa", "-P", "${SA_PASSWORD}", "-C", "-Q", "SELECT 1"]
+      interval: 10s
+      retries: 10
+      start_period: 30s
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS}
+    ports:
+      - "5672:5672"
+      - "15672:15672"   # management UI
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 10s
+      retries: 10
+      start_period: 60s
+
+  # ── Back-end ─────────────────────────────────────────────────────────────────
+
+  backend:
+    build:
+      context: ./src/TagRefiner
+      dockerfile: Dockerfile
+    ports:
+      - "5000:8080"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__Default: >-
+        Server=sqlserver,1433;Database=TagRefiner;
+        User Id=sa;Password=${SA_PASSWORD};
+        TrustServerCertificate=True;MultipleActiveResultSets=true
+      Jwt__Secret: ${JWT_SECRET}
+      Jwt__Issuer: TagRefiner
+      Jwt__Audience: TagRefiner
+      Jwt__AccessTokenExpiryMinutes: "60"
+      Jwt__RefreshTokenExpiryDays: "30"
+      RabbitMq__Host: rabbitmq
+      RabbitMq__Port: "5672"
+      RabbitMq__Username: ${RABBITMQ_USER}
+      RabbitMq__Password: ${RABBITMQ_PASS}
+      RabbitMq__VirtualHost: /
+      RabbitMq__NerQueue: ner.requests
+      RabbitMq__LlmQueue: llm.requests
+      RabbitMq__TagRefinerCallbackBaseUrl: ${CALLBACK_BASE_URL:-http://backend:8080}
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      llm:
+        condition: service_healthy
+
+  # ── NER service ──────────────────────────────────────────────────────────────
+
+  ner:
+    build:
+      context: ./src/skillRecognizer
+      dockerfile: Dockerfile
+    ports:
+      - "5100:5000"
+    environment:
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${RABBITMQ_USER}
+      RABBITMQ_PASS: ${RABBITMQ_PASS}
+      RABBITMQ_VHOST: /
+      NER_QUEUE: ner.requests
+      PORT: "5000"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+
+  # ── LLM service ──────────────────────────────────────────────────────────────
+
+  llm:
+    build:
+      context: ./src/skillLeveler
+      dockerfile: Dockerfile
+    ports:
+      - "5001:5001"
+    environment:
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${RABBITMQ_USER}
+      RABBITMQ_PASS: ${RABBITMQ_PASS}
+      RABBITMQ_VHOST: /
+      LLM_QUEUE: llm.requests
+      PORT: "5001"
+      HF_TOKEN: ${HF_TOKEN}
+      HF_HOME: /hf-cache
+    volumes:
+      - hf-cache:/hf-cache
+      - llm-offload:/app/offload
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      # /health only returns 200 once the model is loaded onto the GPU *and*
+      # Flask is serving — see src/skillLeveler/main.py. start_period is long
+      # because first-run model download + GPU load can take several minutes.
+      test: ["CMD", "python", "-c",
+             "import sys, requests; sys.exit(0 if requests.get('http://localhost:5001/health', timeout=5).status_code == 200 else 1)"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 300s
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+
+  # ── UI ───────────────────────────────────────────────────────────────────────
+
+  ui:
+    build:
+      context: ./src/ui
+      dockerfile: Dockerfile
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+
+volumes:
+  sqlserver-data:
+  rabbitmq-data:
+  hf-cache:
+  llm-offload:

@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pip install *)",
+      "PowerShell(.\\\\venv\\\\Scripts\\\\python.exe -c \"import outlines; help\\(outlines.Transformers.__init__\\)\")",
+      "PowerShell(.\\\\venv\\\\Scripts\\\\python.exe -c \"import outlines; help\\(outlines.regex\\)\")",
+      "PowerShell(.\\\\venv\\\\Scripts\\\\python.exe -c \"import outlines; help\\(outlines.Generator\\)\")"
+    ]
+  }
+}

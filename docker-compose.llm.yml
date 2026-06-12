@@ -1,0 +1,46 @@
+# Run on the GPU VM:
+#   cp .env.llm .env          # fill in values
+#   docker compose -f docker-compose.llm.yml up -d --build
+
+services:
+  llm:
+    build:
+      context: ./src/skillLeveler
+      dockerfile: Dockerfile
+    ports:
+      - "5001:5001"
+    environment:
+      RABBITMQ_HOST: ${RABBITMQ_HOST}
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${RABBITMQ_USER}
+      RABBITMQ_PASS: ${RABBITMQ_PASS}
+      RABBITMQ_VHOST: /
+      LLM_QUEUE: llm.requests
+      PORT: "5001"
+      HF_TOKEN: ${HF_TOKEN}
+      HF_HOME: /hf-cache
+    volumes:
+      - hf-cache:/hf-cache
+      - llm-offload:/app/offload
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      # /health only returns 200 once the model is loaded onto the GPU *and*
+      # Flask is serving — see src/skillLeveler/main.py. start_period is long
+      # because first-run model download + GPU load can take several minutes.
+      test: ["CMD", "python", "-c",
+             "import sys, requests; sys.exit(0 if requests.get('http://localhost:5001/health', timeout=5).status_code == 200 else 1)"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 300s
+    restart: unless-stopped
+
+volumes:
+  hf-cache:
+  llm-offload:
